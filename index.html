@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cartographie des acteurs et dispositifs</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+<style>
+/* ===== 1. RÉGLAGES FACILES À MODIFIER ===== */
+:root{
+  --main:#734495;        /* couleur principale (violet) */
+  --main-dark:#4f2d69;   /* version foncée, pour le bandeau */
+  --main-light:#f1eaf6;  /* version très claire, pour les fonds */
+  --bg:#f8f7fa; --card:#fff; --text:#241b2e; --muted:#6b6376; --line:#e4dfea;
+  --radius:14px;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 "Segoe UI",Arial,sans-serif}
+.wrap{max-width:1100px;margin:0 auto;padding:16px}
+/* Barre d'onglets */
+nav{display:flex;gap:8px;flex-wrap:wrap;background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:8px;position:sticky;top:8px;z-index:500}
+nav button{border:0;background:transparent;padding:9px 14px;border-radius:9px;font:inherit;font-weight:600;color:var(--text);cursor:pointer}
+nav button:hover{background:var(--main-light)}
+nav button.on{background:var(--main);color:#fff}
+/* Bandeau */
+.hero{margin:16px 0;padding:28px;border-radius:var(--radius);color:#fff;background:linear-gradient(120deg,var(--main-dark),var(--main))}
+.hero .pill{display:inline-block;font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;background:rgba(255,255,255,.2);padding:4px 12px;border-radius:99px}
+.hero h1{margin:12px 0 6px;font-size:28px}
+.hero p{margin:0;opacity:.92}
+h2{margin:24px 0 12px;font-size:18px}
+/* Grilles et cartes */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px;box-shadow:0 1px 2px rgba(0,0,0,.03)}
+.card.click{cursor:pointer;transition:.15s}
+.card.click:hover{transform:translateY(-2px);box-shadow:0 6px 18px rgba(115,68,149,.15);border-color:var(--main)}
+.card h3{margin:6px 0;font-size:17px}
+.card .tag{font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--main);background:var(--main-light);padding:3px 9px;border-radius:99px}
+.card p{margin:6px 0;color:var(--muted)}
+.card .go{margin-top:10px;color:var(--main);font-weight:600;font-size:14px}
+.num{display:inline-block;width:30px;height:30px;line-height:30px;text-align:center;border-radius:50%;color:#fff;font-weight:700;margin-right:6px}
+.stat{font-size:13px;color:var(--muted)}
+/* Frise des étapes */
+.steps{display:flex;gap:8px;flex-wrap:wrap}
+.step{border:2px solid var(--line);background:#fff;border-radius:99px;padding:8px 14px;font:inherit;font-weight:600;cursor:pointer}
+.step.on{color:#fff;border-color:transparent}
+.step .n{opacity:.7;margin-right:4px}
+/* Filtres */
+.filters{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}
+input[type=search],select,textarea,input[type=text]{font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:#fff;min-width:200px}
+.chip{display:inline-block;font-size:12px;font-weight:600;color:#fff;padding:2px 10px;border-radius:99px;margin:2px 4px 2px 0}
+.role{font-size:12px;font-weight:700;color:var(--main);background:var(--main-light);padding:2px 8px;border-radius:6px}
+.btn{display:inline-block;background:var(--main);color:#fff;border:0;padding:10px 16px;border-radius:10px;font:inherit;font-weight:600;cursor:pointer;text-decoration:none}
+.btn.alt{background:var(--main-light);color:var(--main)}
+.small{font-size:13px;color:var(--muted)}
+.empty{padding:30px;text-align:center;color:var(--muted)}
+#map{height:560px;border-radius:var(--radius);border:1px solid var(--line)}
+/* Fenêtre de détail */
+#modal{position:fixed;inset:0;background:rgba(36,27,46,.5);display:none;align-items:center;justify-content:center;z-index:2000;padding:16px}
+#modal .box{background:#fff;border-radius:var(--radius);max-width:620px;width:100%;max-height:88vh;overflow:auto;padding:24px;position:relative}
+#modal .x{position:absolute;top:10px;right:14px;border:0;background:none;font-size:26px;cursor:pointer;color:var(--muted)}
+.contact{padding:8px 0;border-top:1px solid var(--line)}
+.msg{margin-top:10px;font-weight:600}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav id="tabs"></nav>
+  <div id="view"></div>
+</div>
+<div id="modal"><div class="box"><button class="x" onclick="closeModal()">×</button><div id="mbody"></div></div></div>
+
+<script>
+/* ===== 2. RÉGLAGES À ADAPTER ===== */
+// Lien public de votre formulaire Grist (Ajouter une page > Formulaire > Publier). Laissez vide tant qu'il n'existe pas.
+const FORM_URL = "";
+// Noms des tables Grist (tels qu'affichés dans Raw Data)
+const T = {etapes:"Étapes", structures:"Structures", dispositifs:"Dispositifs", contacts:"Contacts", roles:"Rôles", signalements:"Signalements"};
+// Couleur de chaque étape (dans l'ordre 1 à 6)
+const COULEURS = ["#734495","#2a9d8f","#e76f51","#3b82c4","#c2410c","#4d7c0f"];
+
+/* ===== 3. OUTILS : lecture souple des colonnes =====
+   Grist transforme parfois les noms de colonnes (accents, espaces, parenthèses).
+   La fonction col() cherche une colonne par mots-clés, sans tenir compte des accents ni de la casse. */
+const norm = s => String(s).normalize("NFD").replace(/[̀-ͯ]/g,"").toLowerCase().replace(/[^a-z0-9]/g,"");
+function tableToRows(t){ // Grist renvoie des colonnes ; on les convertit en lignes (comme dans Excel)
+  const keys = Object.keys(t); if(!keys.length) return [];
+  return t.id.map((id,i)=>{const r={}; keys.forEach(k=>r[k]=t[k][i]); return r;});
+}
+function col(row, ...cands){ // renvoie la valeur de la 1re colonne dont le nom commence par un des mots-clés
+  const ks = Object.keys(row);
+  for(const c of cands){ const k = ks.find(k=>norm(k).startsWith(norm(c))); if(k) return row[k]; }
+  return "";
+}
+function lst(v){ // normalise une Liste de références ["L",1,2] ou un texte "a, b" en tableau
+  if(Array.isArray(v)) return v[0]==="L" ? v.slice(1) : v;
+  if(typeof v==="string" && v.trim()) return v.split(",").map(x=>x.trim());
+  if(typeof v==="number") return [v];
+  return [];
+}
+const esc = s => String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+/* ===== 4. DONNÉES ===== */
+let D = {etapes:[],structures:[],dispositifs:[],contacts:[],roles:[]};
+let state = {tab:"accueil", etape:null, q:"", dep:""};
+
+function build(raw){ // transforme les tables brutes en objets simples et propres
+  const etapes = raw.etapes.map(r=>({id:r.id, ordre:+col(r,"ordre")||r.id, nom:col(r,"nom"), desc:col(r,"description")}))
+                           .sort((a,b)=>a.ordre-b.ordre);
+  etapes.forEach((e,i)=>e.couleur=COULEURS[i%COULEURS.length]);
+  const byId = Object.fromEntries(etapes.map(e=>[e.id,e])), byNom = Object.fromEntries(etapes.map(e=>[norm(e.nom),e]));
+  const toEtapes = v => lst(v).map(x=>byId[x]&&typeof x==="number"?byId[x]:byNom[norm(x)]).filter(Boolean).map(e=>e.id);
+  const structures = raw.structures.map(r=>({id:r.id, nom:col(r,"nom"), type:col(r,"type"), email:col(r,"email","mail"),
+    tel:col(r,"telephone","tel"), site:col(r,"site"), adresse:col(r,"adresse"), cp:col(r,"codepostal","cp"), commune:col(r,"commune","ville"),
+    dep:col(r,"departement"), etapes:toEtapes(col(r,"etapes")), public:col(r,"public"), lat:parseFloat(col(r,"latitude","lat")), lng:parseFloat(col(r,"longitude","lng","lon")), notes:col(r,"notes")}))
+    .filter(s=>s.nom);
+  const dispositifs = raw.dispositifs.map(r=>({id:r.id, nom:col(r,"nom"), desc:col(r,"description"), public:col(r,"public"),
+    territoire:col(r,"territoire"), statut:col(r,"statut"), etapes:toEtapes(col(r,"etapes")), lien:col(r,"lien")})).filter(d=>d.nom);
+  const sById = Object.fromEntries(structures.map(s=>[s.id,s])), sByNom = Object.fromEntries(structures.map(s=>[norm(s.nom),s]));
+  const dById = Object.fromEntries(dispositifs.map(d=>[d.id,d])), dByNom = Object.fromEntries(dispositifs.map(d=>[norm(d.nom),d]));
+  const pick=(m1,m2,v)=>typeof v==="number"?m1[v]:m2[norm(v)];
+  const contacts = raw.contacts.map(r=>({nom:col(r,"nom"), prenom:col(r,"prenom"), fonction:col(r,"fonction"), email:col(r,"email","mail"),
+    tel:col(r,"telephone","tel"), structure:pick(sById,sByNom,col(r,"structure"))}));
+  const roles = raw.roles.map(r=>({dispositif:pick(dById,dByNom,col(r,"dispositif")), structure:pick(sById,sByNom,col(r,"structure")), role:col(r,"role")}))
+                         .filter(r=>r.dispositif&&r.structure);
+  D = {etapes,structures,dispositifs,contacts,roles};
+}
+
+/* ===== 5. AFFICHAGE ===== */
+const TABS = [["accueil","Accueil"],["parcours","Le parcours"],["annuaire","Annuaire"],["dispositifs","Dispositifs"],["carte","Carte"],["contribuer","Contribuer"]];
+const etapeById = id => D.etapes.find(e=>e.id===id);
+const chips = ids => ids.map(id=>{const e=etapeById(id);return e?`<span class="chip" style="background:${e.couleur}">${esc(e.nom)}</span>`:""}).join("");
+const nbS = id => D.structures.filter(s=>s.etapes.includes(id)).length;
+const nbD = id => D.dispositifs.filter(d=>d.etapes.includes(id)).length;
+function go(tab, etape){ state.tab=tab; if(etape!==undefined) state.etape=etape; render(); window.scrollTo(0,0); }
+
+function render(){
+  document.getElementById("tabs").innerHTML = TABS.map(([k,l])=>`<button class="${state.tab===k?"on":""}" onclick="go('${k}')">${l}</button>`).join("");
+  const v = document.getElementById("view");
+  ({accueil:vAccueil, parcours:vParcours, annuaire:vAnnuaire, dispositifs:vDispositifs, carte:vCarte, contribuer:vContribuer})[state.tab](v);
+}
+
+function hero(titre, sous){ return `<div class="hero"><span class="pill">Hauts-de-France</span><h1>${titre}</h1><p>${sous}</p></div>`; }
+
+function vAccueil(v){
+  v.innerHTML = hero("Cartographie des acteurs et des dispositifs",
+    `${D.structures.length} structures et ${D.dispositifs.length} dispositifs, classés selon le parcours : découvrir, pratiquer, s'orienter, se former, s'insérer, développer les territoires.`) +
+  `<h2>Explorez le parcours, étape par étape</h2><div class="grid">` +
+  D.etapes.map((e,i)=>`<div class="card click" onclick="go('parcours',${e.id})">
+     <span class="num" style="background:${e.couleur}">${i+1}</span><span class="tag">Étape</span>
+     <h3>${esc(e.nom)}</h3><p>${esc(e.desc)}</p>
+     <div class="stat">${nbS(e.id)} structure(s) · ${nbD(e.id)} dispositif(s)</div><div class="go">Voir les acteurs ›</div></div>`).join("") + `</div>
+  <h2>Que souhaitez-vous faire ?</h2><div class="grid">
+   <div class="card click" onclick="go('annuaire')"><span class="tag">Annuaire</span><h3>Trouver une structure</h3><p>Recherchez par nom, département ou étape et accédez aux contacts.</p><div class="go">Ouvrir l'annuaire ›</div></div>
+   <div class="card click" onclick="go('carte')"><span class="tag">Carte</span><h3>Voir où ça se passe</h3><p>Localisez les acteurs sur une carte interactive des Hauts-de-France.</p><div class="go">Ouvrir la carte ›</div></div>
+   <div class="card click" onclick="go('contribuer')"><span class="tag">Participer</span><h3>Compléter la cartographie</h3><p>Proposez une structure ou signalez une information à corriger.</p><div class="go">Contribuer ›</div></div></div>`;
+}
+
+function vParcours(v){
+  const sel = state.etape;
+  const S = D.structures.filter(s=>!sel||s.etapes.includes(sel)), Di = D.dispositifs.filter(d=>!sel||d.etapes.includes(sel));
+  v.innerHTML = hero("Le parcours","Cliquez sur une étape pour voir uniquement les acteurs et dispositifs concernés.") +
+   `<div class="steps">` + `<button class="step ${!sel?"on":""}" style="${!sel?"background:var(--main)":""}" onclick="go('parcours',null)">Toutes</button>` +
+   D.etapes.map((e,i)=>`<button class="step ${sel===e.id?"on":""}" style="${sel===e.id?`background:${e.couleur}`:`border-color:${e.couleur}`}" onclick="go('parcours',${e.id})"><span class="n">${i+1}</span>${esc(e.nom)}</button>`).join("") + `</div>
+   <h2>Structures (${S.length})</h2>${gridStructures(S)}<h2>Dispositifs (${Di.length})</h2>${gridDispositifs(Di)}`;
+}
+
+function gridStructures(list){
+  if(!list.length) return `<div class="empty">Aucune structure pour ce filtre.</div>`;
+  return `<div class="grid">` + list.map(s=>`<div class="card click" onclick="openStructure(${s.id})">
+    <span class="tag">${esc(s.type||"Structure")}</span><h3>${esc(s.nom)}</h3>
+    <div>${chips(s.etapes)}</div><p>${esc([s.commune,s.dep].filter(Boolean).join(" · "))}</p><div class="go">Voir la fiche ›</div></div>`).join("") + `</div>`;
+}
+function gridDispositifs(list){
+  if(!list.length) return `<div class="empty">Aucun dispositif pour ce filtre.</div>`;
+  return `<div class="grid">` + list.map(d=>`<div class="card click" onclick="openDispositif(${d.id})">
+    <span class="tag">${esc(d.statut||"Dispositif")}</span><h3>${esc(d.nom)}</h3><div>${chips(d.etapes)}</div>
+    <p>${esc(d.desc)}</p><div class="go">Voir les acteurs ›</div></div>`).join("") + `</div>`;
+}
+
+function vAnnuaire(v){
+  const deps = [...new Set(D.structures.map(s=>s.dep).filter(Boolean))].sort();
+  v.innerHTML = hero("Annuaire des structures","Recherchez une structure, filtrez par département ou par étape.") +
+   `<div class="filters"><input type="search" id="q" placeholder="Rechercher un nom, une commune…" value="${esc(state.q)}">
+    <select id="dep"><option value="">Tous les départements</option>${deps.map(d=>`<option ${state.dep===d?"selected":""}>${esc(d)}</option>`).join("")}</select>
+    <select id="et"><option value="">Toutes les étapes</option>${D.etapes.map(e=>`<option value="${e.id}" ${state.etape===e.id?"selected":""}>${esc(e.nom)}</option>`).join("")}</select></div>
+    <div id="res"></div>`;
+  const maj = () => {
+    state.q=document.getElementById("q").value; state.dep=document.getElementById("dep").value; state.etape=+document.getElementById("et").value||null;
+    const q=norm(state.q);
+    document.getElementById("res").innerHTML = gridStructures(D.structures.filter(s=>
+      (!q||norm(s.nom+s.commune+s.type).includes(q)) && (!state.dep||s.dep===state.dep) && (!state.etape||s.etapes.includes(state.etape))));
+  };
+  ["q","dep","et"].forEach(id=>document.getElementById(id).addEventListener("input",maj)); maj();
+}
+
+function vDispositifs(v){
+  v.innerHTML = hero("Dispositifs","Chaque dispositif avec les structures qui le portent, le mettent en œuvre ou le financent.") + gridDispositifs(D.dispositifs);
+}
+
+let map;
+function vCarte(v){
+  v.innerHTML = hero("Carte des acteurs","Cliquez sur un marqueur pour voir la structure. Filtrez par étape.") +
+   `<div class="filters"><select id="cet"><option value="">Toutes les étapes</option>${D.etapes.map(e=>`<option value="${e.id}" ${state.etape===e.id?"selected":""}>${esc(e.nom)}</option>`).join("")}</select></div><div id="map"></div>`;
+  map = L.map("map").setView([50.0, 2.9], 8); // centré sur les Hauts-de-France
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{attribution:"© OpenStreetMap"}).addTo(map);
+  const layer = L.layerGroup().addTo(map);
+  const draw = () => {
+    state.etape = +document.getElementById("cet").value||null; layer.clearLayers();
+    D.structures.filter(s=>isFinite(s.lat)&&isFinite(s.lng)&&(!state.etape||s.etapes.includes(state.etape))).forEach(s=>{
+      const e = etapeById(s.etapes[0]); const c = e?e.couleur:"#734495";
+      L.circleMarker([s.lat,s.lng],{radius:9,color:"#fff",weight:2,fillColor:c,fillOpacity:.95}).addTo(layer)
+       .bindPopup(`<b>${esc(s.nom)}</b><br>${esc(s.commune)}<br><a href="#" onclick="openStructure(${s.id});return false">Voir la fiche</a>`);
+    });
+  };
+  document.getElementById("cet").addEventListener("input",draw); draw();
+}
+
+function vContribuer(v){
+  v.innerHTML = hero("Contribuer","Cette cartographie est collective : elle s'enrichit grâce à vous.") + `<div class="grid">
+   <div class="card"><span class="tag">1</span><h3>Proposer une structure</h3><p>Remplissez le formulaire : votre proposition sera vérifiée avant d'apparaître ici.</p>
+     ${FORM_URL?`<a class="btn" href="${esc(FORM_URL)}" target="_blank">Ouvrir le formulaire</a>`:`<p class="small">Le lien du formulaire n'est pas encore configuré (voir FORM_URL dans le code).</p>`}</div>
+   <div class="card"><span class="tag">2</span><h3>Signaler une erreur</h3><p>Une information est fausse ou périmée ? Dites-le-nous.</p>
+     <input type="text" id="sc" placeholder="Structure ou dispositif concerné" style="width:100%;margin-bottom:8px">
+     <textarea id="sm" rows="3" placeholder="Qu'y a-t-il à corriger ?" style="width:100%"></textarea><br>
+     <button class="btn" style="margin-top:8px" onclick="signaler()">Envoyer</button><div class="msg" id="sres"></div></div></div>`;
+}
+async function signaler(){
+  const c=document.getElementById("sc").value.trim(), m=document.getElementById("sm").value.trim(), r=document.getElementById("sres");
+  if(!m){r.textContent="Merci de décrire la correction.";return;}
+  try{
+    await grist.docApi.applyUserActions([["AddRecord",T.signalements,null,{Cible:c,Message:m}]]);
+    r.textContent="Merci ! Votre signalement a bien été enregistré."; document.getElementById("sm").value="";
+  }catch(e){ r.textContent="Envoi impossible pour le moment (table « Signalements » absente ou accès en lecture seule)."; }
+}
+
+/* ===== 6. FENÊTRES DE DÉTAIL ===== */
+function openModal(html){ document.getElementById("mbody").innerHTML=html; document.getElementById("modal").style.display="flex"; }
+function closeModal(){ document.getElementById("modal").style.display="none"; }
+document.getElementById("modal").addEventListener("click",e=>{ if(e.target.id==="modal") closeModal(); });
+
+function openStructure(id){
+  const s = D.structures.find(x=>x.id===id); if(!s) return;
+  const cs = D.contacts.filter(c=>c.structure&&c.structure.id===id);
+  const rs = D.roles.filter(r=>r.structure.id===id);
+  openModal(`<span class="tag" style="font-size:11px;font-weight:700;color:var(--main);background:var(--main-light);padding:3px 9px;border-radius:99px">${esc(s.type||"Structure")}</span>
+   <h2 style="margin:8px 0">${esc(s.nom)}</h2><div>${chips(s.etapes)}</div>
+   <p>📍 ${esc([s.adresse,[s.cp,s.commune].filter(Boolean).join(" ")].filter(Boolean).join(", "))}<br>
+   ${s.tel?`📞 ${esc(s.tel)}<br>`:""}${s.email?`✉️ <a href="mailto:${esc(s.email)}">${esc(s.email)}</a><br>`:""}${s.site?`🔗 <a href="${esc(s.site)}" target="_blank">${esc(s.site)}</a>`:""}</p>
+   ${s.public?`<p><b>Public :</b> ${esc(s.public)}</p>`:""}${s.notes?`<p class="small">${esc(s.notes)}</p>`:""}
+   ${rs.length?`<h3>Dispositifs</h3>${rs.map(r=>`<div class="contact"><span class="role">${esc(r.role)}</span> ${esc(r.dispositif.nom)}</div>`).join("")}`:""}
+   ${cs.length?`<h3>Contacts</h3>${cs.map(c=>`<div class="contact"><b>${esc(c.prenom)} ${esc(c.nom)}</b> — ${esc(c.fonction)}<br>${c.tel?esc(c.tel)+" · ":""}${c.email?`<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>`:""}</div>`).join("")}`:""}`);
+}
+function openDispositif(id){
+  const d = D.dispositifs.find(x=>x.id===id); if(!d) return;
+  const rs = D.roles.filter(r=>r.dispositif.id===id);
+  const groupes = ["Porteur","Opérateur","Financeur","Partenaire"];
+  openModal(`<h2 style="margin:0 0 8px">${esc(d.nom)}</h2><div>${chips(d.etapes)}</div><p>${esc(d.desc)}</p>
+   <p class="small">${[d.public&&"Public : "+d.public, d.territoire&&"Territoire : "+d.territoire, d.statut].filter(Boolean).map(esc).join(" · ")}</p>
+   ${d.lien?`<p><a href="${esc(d.lien)}" target="_blank">En savoir plus</a></p>`:""}
+   <h3>Qui fait quoi ?</h3>${rs.length?groupes.concat([...new Set(rs.map(r=>r.role))].filter(x=>!groupes.includes(x))).map(g=>{
+     const l=rs.filter(r=>r.role===g); return l.length?`<div class="contact"><span class="role">${esc(g)}</span> ${l.map(r=>`<a href="#" onclick="openStructure(${r.structure.id});return false">${esc(r.structure.nom)}</a>`).join(", ")}</div>`:"";}).join(""):`<p class="small">Aucune structure rattachée pour l'instant.</p>`}`);
+}
+
+/* ===== 7. DÉMARRAGE ===== */
+// Données d'exemple : utilisées seulement si la page est ouverte hors de Grist (pour l'aperçu)
+function demo(){
+  const E=["Découvrir les activités","Pratiquer","S'orienter","Se former","S'insérer","Développer les territoires"];
+  return {
+    etapes:E.map((n,i)=>({id:i+1,Ordre:i+1,Nom:n,Description:["Sensibilisation, information","Accès à la pratique","Conseil et accompagnement","Formations et certifications","Accès à l'emploi","Réseau, financement, ingénierie"][i]})),
+    structures:[
+      {id:1,Nom:"Association Les Quais",Type:"Association",Email:"contact@quais.fr",Telephone:"03 20 00 00 01",Adresse:"12 rue Nationale",Code_postal:"59000",Commune:"Lille",Departement:"Nord",Etapes:["L",1,2],Latitude:50.6292,Longitude:3.0573},
+      {id:2,Nom:"Mission locale Artois",Type:"Établissement public",Email:"info@ml-artois.fr",Telephone:"03 21 00 00 02",Commune:"Arras",Departement:"Pas-de-Calais",Etapes:["L",3,5],Latitude:50.2910,Longitude:2.7775},
+      {id:3,Nom:"Centre de formation Somme",Type:"Établissement de formation",Commune:"Amiens",Departement:"Somme",Etapes:["L",4],Latitude:49.8941,Longitude:2.2958},
+      {id:4,Nom:"Communauté de communes Oise Est",Type:"Collectivité",Commune:"Beauvais",Departement:"Oise",Etapes:["L",6],Latitude:49.4295,Longitude:2.0807},
+      {id:5,Nom:"Club sportif de Saint-Quentin",Type:"Association",Commune:"Saint-Quentin",Departement:"Aisne",Etapes:["L",1,2],Latitude:49.8486,Longitude:3.2876}],
+    dispositifs:[
+      {id:1,Nom:"Parcours Jeunes Actifs",Description:"Accompagnement vers la formation et l'emploi.",Public:"16-25 ans",Territoire:"Hauts-de-France",Statut:"En cours",Etapes:["L",3,4,5]},
+      {id:2,Nom:"Pass'Découverte",Description:"Journées d'initiation aux activités.",Public:"Tout public",Statut:"En cours",Etapes:["L",1,2]}],
+    contacts:[{Nom:"Dupont",Prenom:"Marie",Fonction:"Chargée de mission",Email:"m.dupont@quais.fr",Telephone:"06 00 00 00 00",Structure:1}],
+    roles:[{Dispositif:1,Structure:2,Role:"Porteur"},{Dispositif:1,Structure:3,Role:"Opérateur"},{Dispositif:1,Structure:4,Role:"Financeur"},{Dispositif:2,Structure:1,Role:"Porteur"},{Dispositif:2,Structure:5,Role:"Partenaire"}]
+  };
+}
+async function load(){
+  const raw={};
+  let ids=[]; try{ ids=await grist.docApi.listTables(); }catch(e){}
+  for(const k of ["etapes","structures","dispositifs","contacts","roles"]){
+    const id = ids.find(x=>norm(x)===norm(T[k])) || T[k];   // tolère "Étapes" / "Etapes"
+    try{ raw[k]=tableToRows(await grist.docApi.fetchTable(id)); }
+    catch(e){ console.warn("Table introuvable :",T[k],e); raw[k]=[]; }
+  }
+  build(raw); render();
+}
+if(window.grist && window.parent!==window){
+  grist.ready({requiredAccess:"full"});            // lecture de toutes les tables + écriture des signalements
+  grist.onRecords(()=>load());                      // se met à jour dès qu'une donnée change
+  load();
+}else{ // aperçu hors de Grist
+  const d=demo(); const raw={}; for(const k in d){ const rows=d[k].map(r=>({...r})); raw[k]=rows; }
+  build(raw); render();
+}
+</script>
+</body>
+</html>
