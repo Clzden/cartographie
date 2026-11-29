@@ -102,6 +102,7 @@ function lst(v){ // normalise une Liste de références ["L",1,2] ou un texte "a
 const esc = s => String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 /* ===== 4. DONNÉES ===== */
+const GEO = {table:null, latKey:null, lngKey:null, done:new Set()};
 let D = {etapes:[],structures:[],dispositifs:[],contacts:[],roles:[]};
 let state = {tab:"accueil", etape:null, q:"", dep:""};
 
@@ -111,6 +112,9 @@ function build(raw){ // transforme les tables brutes en objets simples et propre
   etapes.forEach((e,i)=>e.couleur=COULEURS[i%COULEURS.length]);
   const byId = Object.fromEntries(etapes.map(e=>[e.id,e])), byNom = Object.fromEntries(etapes.map(e=>[norm(e.nom),e]));
   const toEtapes = v => lst(v).map(x=>byId[x]&&typeof x==="number"?byId[x]:byNom[norm(x)]).filter(Boolean).map(e=>e.id);
+  const sample = raw.structures[0]||{};
+  const findKey = (...c)=>Object.keys(sample).find(k=>c.some(x=>norm(k).startsWith(norm(x))));
+  GEO.latKey = findKey("latitude","lat"); GEO.lngKey = findKey("longitude","lng","lon");
   const structures = raw.structures.map(r=>({id:r.id, nom:col(r,"nom"), type:col(r,"type"), email:col(r,"email","mail"),
     tel:col(r,"telephone","tel"), site:col(r,"site"), adresse:col(r,"adresse"), cp:col(r,"codepostal","cp"), commune:col(r,"commune","ville"),
     dep:col(r,"departement"), etapes:toEtapes(col(r,"etapes")), public:col(r,"public"), lat:parseFloat(col(r,"latitude","lat")), lng:parseFloat(col(r,"longitude","lng","lon")), notes:col(r,"notes")}))
@@ -202,7 +206,9 @@ function vDispositifs(v){
 let map;
 function vCarte(v){
   v.innerHTML = hero("Carte des acteurs","Cliquez sur un marqueur pour voir la structure. Filtrez par étape.") +
-   `<div class="filters"><select id="cet"><option value="">Toutes les étapes</option>${D.etapes.map(e=>`<option value="${e.id}" ${state.etape===e.id?"selected":""}>${esc(e.nom)}</option>`).join("")}</select></div><div id="map"></div>`;
+   `<div class="filters"><select id="cet"><option value="">Toutes les étapes</option>${D.etapes.map(e=>`<option value="${e.id}" ${state.etape===e.id?"selected":""}>${esc(e.nom)}</option>`).join("")}</select></div><div id="map"></div><p class="small" id="geoinfo"></p>`;
+  const nl = D.structures.filter(s=>!(isFinite(s.lat)&&isFinite(s.lng))).length;
+  document.getElementById("geoinfo").textContent = nl ? nl+" structure(s) sans position : renseignez leur adresse complète (adresse, code postal, commune) pour qu'elles soient placées automatiquement." : "";
   map = L.map("map").setView([50.0, 2.9], 8); // centré sur les Hauts-de-France
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{attribution:"© OpenStreetMap"}).addTo(map);
   const layer = L.layerGroup().addTo(map);
@@ -233,6 +239,32 @@ async function signaler(){
     await grist.docApi.applyUserActions([["AddRecord",T.signalements,null,{Cible:c,Message:m}]]);
     r.textContent="Merci ! Votre signalement a bien été enregistré."; document.getElementById("sm").value="";
   }catch(e){ r.textContent="Envoi impossible pour le moment (table « Signalements » absente ou accès en lecture seule)."; }
+}
+
+
+/* ===== 5bis. GÉOCODAGE AUTOMATIQUE (Base Adresse Nationale) =====
+   Pour chaque structure qui a une adresse mais pas de latitude/longitude, on interroge le service
+   gratuit de l'État (api-adresse.data.gouv.fr), puis on écrit le résultat dans le tableau Grist. */
+async function geocodeMissing(){
+  const todo = D.structures.filter(s=>!(isFinite(s.lat)&&isFinite(s.lng)) && (s.adresse||s.commune) && !GEO.done.has(s.id));
+  if(!todo.length) return;
+  let ecrits=0;
+  for(const s of todo){
+    GEO.done.add(s.id);                                  // une seule tentative par structure et par session
+    const q = [s.adresse, s.cp, s.commune].filter(Boolean).join(" ");
+    try{
+      const r = await fetch("https://api-adresse.data.gouv.fr/search/?limit=1&q="+encodeURIComponent(q));
+      const f = (await r.json()).features?.[0];
+      if(!f || f.properties.score<0.4) continue;         // adresse introuvable ou trop douteuse
+      const [lng,lat] = f.geometry.coordinates;
+      s.lat=lat; s.lng=lng;                              // utilisable tout de suite sur la carte
+      if(GEO.table && GEO.latKey && GEO.lngKey){          // et enregistré dans Grist
+        await grist.docApi.applyUserActions([["UpdateRecord",GEO.table,s.id,{[GEO.latKey]:lat,[GEO.lngKey]:lng}]]);
+        ecrits++;
+      }
+    }catch(e){ console.warn("Géocodage impossible pour",s.nom,e); }
+  }
+  if(todo.length && state.tab==="carte") render();
 }
 
 /* ===== 6. FENÊTRES DE DÉTAIL ===== */
@@ -287,10 +319,11 @@ async function load(){
   let ids=[]; try{ ids=await grist.docApi.listTables(); }catch(e){}
   for(const k of ["etapes","structures","dispositifs","contacts","roles"]){
     const id = ids.find(x=>norm(x)===norm(T[k])) || T[k];   // tolère "Étapes" / "Etapes"
+    if(k==='structures') GEO.table=id;
     try{ raw[k]=tableToRows(await grist.docApi.fetchTable(id)); }
     catch(e){ console.warn("Table introuvable :",T[k],e); raw[k]=[]; }
   }
-  build(raw); render();
+  build(raw); render(); geocodeMissing();
 }
 if(window.grist && window.parent!==window){
   grist.ready({requiredAccess:"full"});            // lecture de toutes les tables + écriture des signalements
