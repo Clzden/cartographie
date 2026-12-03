@@ -62,6 +62,14 @@ input[type=search],select,textarea,input[type=text]{font:inherit;padding:9px 12p
 #modal .x{position:absolute;top:10px;right:14px;border:0;background:none;font-size:26px;cursor:pointer;color:var(--muted)}
 .contact{padding:8px 0;border-top:1px solid var(--line)}
 .msg{margin-top:10px;font-weight:600}
+/* Autocomplétion d'adresse */
+.field{position:relative;margin-bottom:8px}
+.ac{position:absolute;left:0;right:0;top:100%;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.12);z-index:3000;overflow:hidden}
+.ac div{padding:9px 12px;cursor:pointer;font-size:14px}
+.ac div:hover{background:var(--main-light)}
+.row{display:flex;gap:8px;margin-bottom:8px}
+.row input{min-width:0}
+input[readonly]{background:#f4f1f7}
 </style>
 </head>
 <body>
@@ -76,7 +84,8 @@ input[type=search],select,textarea,input[type=text]{font:inherit;padding:9px 12p
 // Lien public de votre formulaire Grist (Ajouter une page > Formulaire > Publier). Laissez vide tant qu'il n'existe pas.
 const FORM_URL = "";
 // Noms des tables Grist (tels qu'affichés dans Raw Data)
-const T = {etapes:"Étapes", structures:"Structures", dispositifs:"Dispositifs", contacts:"Contacts", roles:"Rôles", signalements:"Signalements"};
+// "Propositions" : colonnes Nom, Adresse, Code_postal, Commune, Departement (Texte) + Latitude, Longitude (Numérique)
+const T = {etapes:"Étapes", structures:"Structures", dispositifs:"Dispositifs", contacts:"Contacts", roles:"Rôles", signalements:"Signalements", propositions:"Propositions"};
 // Couleur de chaque étape (dans l'ordre 1 à 6)
 const COULEURS = ["#734495","#2a9d8f","#e76f51","#3b82c4","#c2410c","#4d7c0f"];
 
@@ -225,12 +234,21 @@ function vCarte(v){
 
 function vContribuer(v){
   v.innerHTML = hero("Contribuer","Cette cartographie est collective : elle s'enrichit grâce à vous.") + `<div class="grid">
-   <div class="card"><span class="tag">1</span><h3>Proposer une structure</h3><p>Remplissez le formulaire : votre proposition sera vérifiée avant d'apparaître ici.</p>
-     ${FORM_URL?`<a class="btn" href="${esc(FORM_URL)}" target="_blank">Ouvrir le formulaire</a>`:`<p class="small">Le lien du formulaire n'est pas encore configuré (voir FORM_URL dans le code).</p>`}</div>
+   <div class="card"><span class="tag">1</span><h3>Proposer une structure</h3>
+     <p class="small">Votre proposition sera vérifiée avant d'apparaître ici.</p>
+     <div class="field"><input type="text" id="pn" placeholder="Nom de la structure" style="width:100%"></div>
+     <div class="field"><input type="text" id="pa" placeholder="Commencez à taper l'adresse…" style="width:100%" autocomplete="off"></div>
+     <div class="row"><input type="text" id="pcp" placeholder="Code postal" style="width:35%"><input type="text" id="pcom" placeholder="Commune" style="flex:1"></div>
+     <div class="field"><input type="text" id="pdep" placeholder="Département" style="width:100%"></div>
+     <div class="row"><input type="text" id="plat" placeholder="Latitude" readonly style="flex:1"><input type="text" id="plng" placeholder="Longitude" readonly style="flex:1"></div>
+     <button class="btn" style="margin-top:4px" onclick="proposer()">Envoyer la proposition</button>
+     ${FORM_URL?` <a class="btn alt" href="${esc(FORM_URL)}" target="_blank">Ou ouvrir le formulaire complet</a>`:""}
+     <div class="msg" id="pres"></div></div>
    <div class="card"><span class="tag">2</span><h3>Signaler une erreur</h3><p>Une information est fausse ou périmée ? Dites-le-nous.</p>
      <input type="text" id="sc" placeholder="Structure ou dispositif concerné" style="width:100%;margin-bottom:8px">
      <textarea id="sm" rows="3" placeholder="Qu'y a-t-il à corriger ?" style="width:100%"></textarea><br>
      <button class="btn" style="margin-top:8px" onclick="signaler()">Envoyer</button><div class="msg" id="sres"></div></div></div>`;
+  initProposition();
 }
 async function signaler(){
   const c=document.getElementById("sc").value.trim(), m=document.getElementById("sm").value.trim(), r=document.getElementById("sres");
@@ -241,14 +259,63 @@ async function signaler(){
   }catch(e){ r.textContent="Envoi impossible pour le moment (table « Signalements » absente ou accès en lecture seule)."; }
 }
 
+/* ===== 5bis. AUTOCOMPLÉTION D'ADRESSE (Base Adresse Nationale) =====
+   Service gratuit de l'État, sans clé. Résultats classés en priorité autour des Hauts-de-France. */
+function autocomplete(input, onPick){
+  const box = document.createElement("div"); box.className = "ac";
+  input.parentNode.appendChild(box);
+  let t;
+  input.addEventListener("input", ()=>{
+    clearTimeout(t);
+    const q = input.value.trim();
+    if(q.length < 3){ box.innerHTML = ""; return; }
+    t = setTimeout(async ()=>{                           // petite pause : pas d'appel à chaque lettre
+      try{
+        const r = await fetch("https://api-adresse.data.gouv.fr/search/?limit=5&autocomplete=1&lat=50.0&lon=2.9&q="+encodeURIComponent(q));
+        const fs = (await r.json()).features || [];
+        box.innerHTML = "";
+        fs.forEach(f=>{
+          const d = document.createElement("div");
+          d.textContent = f.properties.label;
+          d.onclick = ()=>{ box.innerHTML = ""; onPick(f); };
+          box.appendChild(d);
+        });
+      }catch(e){ box.innerHTML = ""; }
+    }, 250);
+  });
+  document.addEventListener("click", e=>{ if(e.target !== input) box.innerHTML = ""; });
+}
 
-/* ===== 5bis. GÉOCODAGE AUTOMATIQUE (Base Adresse Nationale) =====
-   Pour chaque structure qui a une adresse mais pas de latitude/longitude, on interroge le service
-   gratuit de l'État (api-adresse.data.gouv.fr), puis on écrit le résultat dans le tableau Grist. */
+function initProposition(){
+  const g = id => document.getElementById(id);
+  autocomplete(g("pa"), f=>{
+    const p = f.properties, [lng,lat] = f.geometry.coordinates;
+    g("pa").value   = p.name;                                          // numéro + rue
+    g("pcp").value  = p.postcode || "";
+    g("pcom").value = p.city || "";
+    g("pdep").value = (p.context||"").split(",")[1]?.trim() || "";     // ex. "Nord"
+    g("plat").value = lat; g("plng").value = lng;
+  });
+}
+
+async function proposer(){
+  const g = id => document.getElementById(id).value.trim(), r = document.getElementById("pres");
+  if(!g("pn")){ r.textContent = "Le nom de la structure est obligatoire."; return; }
+  try{
+    await grist.docApi.applyUserActions([["AddRecord", T.propositions, null, {
+      Nom:g("pn"), Adresse:g("pa"), Code_postal:g("pcp"), Commune:g("pcom"), Departement:g("pdep"),
+      Latitude:parseFloat(g("plat"))||null, Longitude:parseFloat(g("plng"))||null }]]);
+    r.textContent = "Merci ! Votre proposition a été enregistrée.";
+    ["pn","pa","pcp","pcom","pdep","plat","plng"].forEach(id=>document.getElementById(id).value="");
+  }catch(e){ r.textContent = "Envoi impossible (table « Propositions » absente ou accès en lecture seule)."; }
+}
+
+/* ===== 5ter. GÉOCODAGE AUTOMATIQUE DES STRUCTURES EXISTANTES =====
+   Pour chaque structure qui a une adresse mais pas de latitude/longitude, on interroge l'API Adresse,
+   puis on écrit le résultat dans le tableau Grist. */
 async function geocodeMissing(){
   const todo = D.structures.filter(s=>!(isFinite(s.lat)&&isFinite(s.lng)) && (s.adresse||s.commune) && !GEO.done.has(s.id));
   if(!todo.length) return;
-  let ecrits=0;
   for(const s of todo){
     GEO.done.add(s.id);                                  // une seule tentative par structure et par session
     const q = [s.adresse, s.cp, s.commune].filter(Boolean).join(" ");
@@ -260,11 +327,10 @@ async function geocodeMissing(){
       s.lat=lat; s.lng=lng;                              // utilisable tout de suite sur la carte
       if(GEO.table && GEO.latKey && GEO.lngKey){          // et enregistré dans Grist
         await grist.docApi.applyUserActions([["UpdateRecord",GEO.table,s.id,{[GEO.latKey]:lat,[GEO.lngKey]:lng}]]);
-        ecrits++;
       }
     }catch(e){ console.warn("Géocodage impossible pour",s.nom,e); }
   }
-  if(todo.length && state.tab==="carte") render();
+  if(state.tab==="carte") render();
 }
 
 /* ===== 6. FENÊTRES DE DÉTAIL ===== */
